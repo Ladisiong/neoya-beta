@@ -1222,7 +1222,8 @@ window.nbVerifyCode=async function(){var c=document.getElementById('otpCode');va
 window.nbResend=async function(){var p=window.NB.pending||{};if(!p.email)return;var r=document.getElementById('otpResend');if(r&&r.getAttribute('data-wait')==='1')return;var om=document.getElementById('otpMsg');if(om){om.textContent='인증번호 재전송 중...';om.style.color='var(--muted)';}const {error}=await SB.auth.resend({type:'signup',email:p.email,options:{emailRedirectTo:location.origin+'/?verified=1'}});if(om){if(error){om.textContent=error.message;om.style.color='var(--c1)';}else{om.textContent='새 인증번호를 보냈어요. 메일함을 확인해 주세요';om.style.color='var(--c3)';}}window.nbStartResendTimer(45);};
 window.nbStartResendTimer=function(sec){var r=document.getElementById('otpResend');if(!r)return;var t=sec;r.setAttribute('data-wait','1');r.style.color='var(--muted)';r.style.cursor='default';r.textContent='재전송 ('+t+'초)';if(window._otpTimer)clearInterval(window._otpTimer);window._otpTimer=setInterval(function(){t--;var rr=document.getElementById('otpResend');if(!rr){clearInterval(window._otpTimer);return;}if(t<=0){clearInterval(window._otpTimer);rr.setAttribute('data-wait','0');rr.textContent='인증번호 재전송';rr.style.color='var(--mid)';rr.style.cursor='pointer';}else{rr.textContent='재전송 ('+t+'초)';}},1000);};
 window.nbBackToSignup=function(){if(window._otpTimer)clearInterval(window._otpTimer);var box=document.querySelector('#login .lbox');if(box&&window._loginOrig){box.innerHTML=window._loginOrig;}try{var em=window.NB.pending&&window.NB.pending.email;var ei=document.getElementById('email');if(ei&&em)ei.value=em;}catch(e){}if(window.pwChk)window.pwChk();};
-window.nbLogout=async()=>{await SB.auth.signOut();location.reload();};
+/* 로그아웃(업무지시 397 후속 ①③ · 2026-12-09 · 공용 PC): ① 각 블록이 window.nvLogoutHooks 에 올린 정리(진행 중 집중 기록 마감·올리기, 이 기기 알림 구독 지우기)를 로그인한 채로 최대 3초 기다린다 — 감쌈 시각과 상관없이 돈다 ② 서버 로그아웃이 실패하거나 5초 넘게 걸리면 이 기기의 로그인 정보를 직접 지운다(남기면 다시 연 화면이 앞 학생 계정으로 열린다) ③ 관리자 해제 토큰(nv_admin_tok)도 지운다 ④ 두 번 눌러도 한 번만 돈다 */
+let nbOut=null;window.nbLogout=function(){if(nbOut)return nbOut;var lb=document.getElementById('logoutBtn');if(lb){lb.disabled=true;lb.textContent='로그아웃 중…';}return nbOut=(async()=>{var hs=(window.nvLogoutHooks||[]).slice();await Promise.race([Promise.all(hs.map(function(h){return Promise.resolve().then(h).catch(function(){});})),new Promise(function(r){setTimeout(r,3000);})]);var r;try{r=await Promise.race([SB.auth.signOut(),new Promise(function(z){setTimeout(function(){z({error:'timeout'});},5000);})]);}catch(e){r={error:e};}if(!r||r.error){try{var k=SB.auth.storageKey||'sb-iwrblahmszuthemfrhmy-auth-token';['','-user','-code-verifier'].forEach(function(x){localStorage.removeItem(k+x);});}catch(e){}}try{sessionStorage.removeItem('nv_admin_tok');}catch(e){}location.reload();})();};
 async function ensureRows(stype){if(!window.NB.user)return;const uid=window.NB.user.id;/* 최초 1회만 생성하고 기존 행은 건드리지 않는다 (ignoreDuplicates) — 로그인마다 XP·요금제가 초기화되던 결함 차단 */await SB.from('students').upsert({id:uid,student_type:stype||'repeat',exam_system:'current'},{onConflict:'id',ignoreDuplicates:true});await SB.from('subscriptions').upsert({student_id:uid,tier:'free',ai_credits_limit:10},{onConflict:'student_id',ignoreDuplicates:true});await SB.from('gamification').upsert({student_id:uid,xp:0,level:1,points:0,tier:'물방울'},{onConflict:'student_id',ignoreDuplicates:true});}
 async function bootUser(){const st=window.state;const uid=window.NB.user.id;if(window.NB._bootedFor===uid)return;window.NB._bootedFor=uid;/* 동일 사용자 중복 부팅 차단 */await ensureRows();
   const {data:g}=await SB.from('gamification').select('*').eq('student_id',uid).single();if(g){st.xp=g.xp||0;st.lvl=g.level||1;st.points=g.points||0;st.streak=g.streak_days||0;}
@@ -1987,6 +1988,20 @@ html:not(.nv-appshell) #nvTodayCard .nvTcBtns button{flex:0 1 220px}
     return flushing;
   }
   function pendingRows() { var u = user(); if (!u) { return []; } return lsGet(Q_KEY, []).filter(function (it) { return it && it.row && it.uid === u.id; }).map(function (it) { return it.row; }); }
+  /* 로그아웃 정리(업무지시 397 후속 ① · 2026-12-09 · 공용 PC) — nbLogout 이 로그인한 채로 부른다(window.nvLogoutHooks).
+     - 진행 중이던 집중은 그 자리에서 마감해 그 학생 몫으로 줄 세우고(10초 미만은 기록하지 않음) 기기 저장값(neoya_focus_cur)을 비운다 — 다음 사람 화면에 앞 학생의 과목·시간이 되살아나지 않게.
+     - 이 학생의 줄(neoya_focus_q)은 바로 올린다. 오프라인이라 못 올린 줄은 이 학생 몫으로만 남아(다른 계정의 화면·합계에는 안 나온다 — pendingRows·flush 가 계정으로 거른다) 같은 학생이 이 기기에서 다시 로그인하면 올라간다(기록 손실 없음).
+     - 저장하지 못한 줄(neoya_focus_bad) 가운데 이 학생 것은 지운다.
+     - 목표 시간(neoya_goal_min)·고른 과목(neoya_focus_subj)은 계정이 아니라 기기 설정이라 남긴다. 로그인하지 않고 쓴 기록(neoya_focus_날짜)도 건드리지 않는다. */
+  function dropMine(uid) { if (!uid) { return; } var b = lsGet(BAD_KEY, []); if (!Array.isArray(b)) { return; } var keep = b.filter(function (it) { return !(it && it.uid === uid); }); if (keep.length !== b.length) { lsSet(BAD_KEY, keep); } }
+  function onLogout() {
+    var u = user(), uid = u ? u.id : null;
+    try { if (cur) { finishF(true); } } catch (e) { }
+    if (cur) { running = false; clearInterval(tick); tick = null; releaseWake(); cur = null; persist(); }
+    dropMine(uid);
+    return flush().then(function () { dropMine(uid); }, function () { dropMine(uid); });
+  }
+  (window.nvLogoutHooks = window.nvLogoutHooks || []).push(onLogout);
 
   /* 비로그인(체험) 모드: 이 기기에만 저장 */
   function addLocal(dk, subj, sec) {
@@ -2252,6 +2267,8 @@ html:not(.nv-appshell) #nvTodayCard .nvTcBtns button{flex:0 1 220px}
     var who = user() ? user().id : 'guest';
     if (who === loadedFor) { return; }
     loadedFor = who;
+    /* 다른 계정이 시작한 세션(로그아웃을 거치지 않고 계정이 바뀐 경우)은 이 학생의 화면·합계에 띄우지 않는다 — 시작한 계정 몫으로 줄 세운다(업무지시 397 후속 ①) */
+    if (user() && cur && cur.uid && cur.uid !== user().id) { finishF(true); }
     if (user() && cur && !running && Date.now() - (cur.endAt || cur.startedAt) > 6 * 3600000) { finishF(true); }
     flush().then(function () { return refreshData(); });
   }
@@ -3330,21 +3347,19 @@ html.nv-appshell #nvHub button{min-width:0}
     if (btns) { box.insertBefore(card, btns); } else { box.appendChild(card); }
   }
 
-  async function dropPush() {
-    var sub = await localSub(); if (!sub) { return; }
-    try { if (window.NB && window.NB.sb) { await window.NB.sb.from('push_subscriptions').delete().eq('endpoint', sub.endpoint); } } catch (e) { }
-    try { await sub.unsubscribe(); } catch (e) { }
+  /* 로그아웃 때 이 기기 알림 구독 지우기(업무지시 397 후속 ③ · 2026-12-09): 예전에는 0.1초마다 window.nbLogout 을 찾아 감싸다가 151번째 확인(약 15초)에서 그만둬, 적재가 느리면 로그아웃해도 구독이 남았다.
+     이제는 로그아웃 정리 목록(window.nvLogoutHooks)에 올려 두고 nbLogout 이 로그인한 채로 부른다(감쌈 시각과 상관없음). 두 번 불려도 지우기는 한 번만 돈다. */
+  var dropping = null;
+  function dropPush() {
+    if (dropping) { return dropping; }
+    dropping = (async function () {
+      var sub = await localSub(); if (!sub) { return; }
+      try { if (window.NB && window.NB.sb) { await window.NB.sb.from('push_subscriptions').delete().eq('endpoint', sub.endpoint); } } catch (e) { }
+      try { await sub.unsubscribe(); } catch (e) { }
+    })();
+    return dropping;
   }
-  (function wrapLogout() {
-    var t = 0, i = setInterval(function () {
-      var f = window.nbLogout;
-      if (typeof f === 'function') {
-        clearInterval(i); if (f.__nvApp) { return; }
-        var w = async function () { try { await timeout(dropPush(), 3000); } catch (e) { } return f.apply(this, arguments); };
-        w.__nvApp = true; window.nbLogout = w;
-      } else if (++t > 150) { clearInterval(i); }
-    }, 100);
-  })();
+  (window.nvLogoutHooks = window.nvLogoutHooks || []).push(function () { return timeout(dropPush(), 3000); });
 
   window.nvAppOnly = { version: 'app-android-v1-2026-09-27', source: source, isAppCtx: isAppCtx, onCheckDone: onCheckDone, closeTop: closeTop, runGo: runGo };
 })();
